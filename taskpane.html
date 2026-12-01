@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Word Bridge</title>
+  <link rel="stylesheet" href="/taskpane.css">
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script src="/document-operations.js" defer></script>
+  <script src="/taskpane.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Connect to Codex</h1>
+    <p id="status" role="status">Waiting for Word.</p>
+    <form id="pair-form">
+      <label for="title">Word title</label>
+      <input id="title" required maxlength="256" autocomplete="off">
+      <label for="code">One-time code</label>
+      <input id="code" type="password" required minlength="48" maxlength="48" autocomplete="off">
+      <button id="pair-button" disabled>Pair this document</button>
+    </form>
+    <button id="disconnect" type="button" hidden>Disconnect</button>
+  </main>
+</body>
+</html>

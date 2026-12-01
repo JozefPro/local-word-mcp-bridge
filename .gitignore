@@ -1,0 +1,15 @@
+/tls/
+/run/
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+.env
+.env.*
+*.log
+.DS_Store
+/node_modules/
+*.docx
+*.docm

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
+  <Id>8f1ded89-e55f-4ff6-9472-bbb3bc2bc985</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Local Word Bridge</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Local Word Bridge (Write)"/>
+  <Description DefaultValue="Read and edit text, styles, and pictures in an explicitly paired Word document."/>
+  <Hosts><Host Name="Document"/></Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://localhost:38473/taskpane.html?write=1"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+</OfficeApp>
