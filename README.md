@@ -71,55 +71,48 @@ args = ["/absolute/path/to/local-word-mcp-bridge/bridge.mjs", "mcp"]
 
 ## Load the Word add-in
 
-| Manifest | Word add-in | Scope |
-| --- | --- | --- |
-| [manifest.xml](manifest.xml) | Local Word Bridge | Document identity and current selection |
-| [manifest-write.xml](manifest-write.xml) | Local Word Bridge (Write) | Document-wide operations with an explicit write pairing |
+Version 1.5.0 ships one manifest, [manifest-write.xml](manifest-write.xml). Word shows it as **Bridge v1.5.0**. Its Word permission is `ReadWriteDocument`. The bridge grants document-wide access for a pairing only when you use `--allow-write`. A pairing without this flag exposes identity and the current selection.
 
-**Word for Mac.** Copy the manifest you want to use into Word's development add-in folder. Restart Word, open a saved document, and select **Home → Add-ins → Developer Add-ins**. [Microsoft's Mac sideloading guide](https://learn.microsoft.com/en-us/office/dev/add-ins/testing/sideload-an-office-add-in-on-mac)
+**Word for Mac.** Copy the manifest into Word's development add-in folder, restart Word and open a saved document. Choose **Home → Add-ins → Developer Add-ins → Bridge v1.5.0**. When upgrading, move your older Local Word Bridge XML manifests out of the `wef` folder before copying this one. [Microsoft's Mac sideloading guide](https://learn.microsoft.com/en-us/office/dev/add-ins/testing/sideload-an-office-add-in-on-mac)
 
 ```sh
 word_wef="$HOME/Library/Containers/com.microsoft.Word/Data/Documents/wef"
 mkdir -p "$word_wef"
-cp -n manifest.xml "$word_wef/local-word-bridge-read.xml"
-# Optional write add-in
-cp -n manifest-write.xml "$word_wef/local-word-bridge-write.xml"
+cp -n manifest-write.xml "$word_wef/local-word-bridge-v1.5.0.xml"
 ```
 
-**Word for the web.** In your signed-in Microsoft session, open a saved document and choose **Home → Add-ins → More Settings → Upload My Add-in**. Upload one of the XML manifests. Some organizational accounts or document modes hide sideloading. [Microsoft's web sideloading guide](https://learn.microsoft.com/en-us/office/dev/add-ins/testing/sideload-office-add-ins-for-testing)
+**Word for the web.** In your signed-in Microsoft session, open a saved document and choose **Home → Add-ins → More Settings → Upload My Add-in**. Upload `manifest-write.xml`. Availability depends on your account and document mode. [Microsoft's web sideloading guide](https://learn.microsoft.com/en-us/office/dev/add-ins/testing/sideload-office-add-ins-for-testing)
 
 ## Pair a document
 
-For a selection-only pairing, open the read add-in. From the project folder run this command with the actual saved document title.
-
-```sh
-node bridge.mjs pair "Disposable Test"
-```
-
-For editing, open the **(Write)** add-in in a saved, editable `.docx` and request write access.
+Start the local server and open the add-in in a saved `.docx`. Choose **Copy Terminal command**, paste into Terminal and press Return. The pane fills in the current document title and the command requests editing access. For selection-only access, run the command without `--allow-write`.
 
 ```sh
 node bridge.mjs pair "Disposable Test" --allow-write
 ```
 
-Enter the same title and the one-time code in the pane, then choose **Pair this document**. The code lasts five minutes. Leave the pane open while working. A pairing ends after 30 minutes, after the pane stops responding, or when you disconnect.
-
-Select a few words and ask Codex to verify the paired document and return only the character count of the selection. In write mode, ask it to insert a small table into your disposable document and read back just that table.
+Paste the one-time code from Terminal into the pane and choose **Pair this document**. The code lasts five minutes. Leave the pane open while working. A pairing ends after 30 minutes, after the pane stops responding, or when you disconnect.
 
 ```sh
 node bridge.mjs status
 node bridge.mjs disconnect
 ```
 
-## What Codex can do
+## Edit documents with Codex
 
-- Verify the paired document and read selected text or just its character count.
-- With write pairing, search and edit text, format paragraphs and update selected text.
-- Create native Word tables, read a cell window, change cell contents and formatting, and add or delete rows and columns. Tables with nonuniform grids are listed as metadata.
-- Insert PNG or JPEG images and apply the supported sizing, crop and placement controls. If the image is saved locally, `node bridge.mjs stage-image "/absolute/path/image.png"` returns an ID for `word_add_image`. Share just that ID with Codex.
-- Add numbered figure captions and cross-references, and refresh existing automatic contents and figure lists. These field operations and floating pictures need compatible Word desktop APIs.
+- Search by literal text. Results include zero-based paragraph addresses and a short excerpt around the match. Ask for `context_characters: 0` when you only need the addresses.
+- Use `word_read_section` with `heading: "LD2"` and `end_heading: "LD3"` to identify a real heading, the next boundary, and a revision. `word_replace_section` accepts that revision and ordered heading, paragraph, and table blocks. It preserves the bounding heading paragraphs and returns actual table and hyperlink values after reading the range back.
+- Use `word_list_tables` and `word_read_table` for the table address, grid, merged areas, caption, and a revision. Add `include_format: true` to see direct Word formatting properties. Table reads return a cell window to limit context.
+- Use `word_insert_table` with headers, rows, optional caption, and either a Word style ID (such as `TableGrid`) or an existing `template_table_index`. Use `word_update_table` or `word_resize_table` with the revision from `word_read_table`. Cell text updates can also check `expected_text`. Use the top-left address for a merged cell. Row and column deletions must preserve merges or encompass each affected merge completely.
+- Table formatting includes widths in points, repeating headers, alternating bands, a total-row style flag, and direct cell alignment, color and font. Template insertion copies Word style, grid widths when compatible, and direct formatting from the sample cells. Rich cell objects and irregular grids are protected against unsafe text or structure changes.
+- Use `word_add_table_caption` to add an automatic sequence caption above an existing table, and `word_insert_link` for a clickable link to a source. `word_update_reference_tables` supports separate `tables` and `figures` modes. Use `kind: "both", sequence_label: "Lentelė"` to refresh contents and matching caption lists. This refresh works on existing automatic lists. Captions, list refresh, and floating picture controls require compatible desktop APIs.
+- Insert PNG or JPEG with `node bridge.mjs stage-image "/absolute/path/image.png"` and the resulting ID, then use the returned image address to resize, crop or caption it. This keeps the image bytes out of the model's tool arguments.
 
-The table commands use WordApi 1.3. The current table implementation was tested through MCP with a simulated Word pane. Desktop editing and web selection reading were exercised on earlier bridge versions. Host and account settings can affect feature availability. [Word API requirement sets](https://learn.microsoft.com/en-us/javascript/api/requirement-sets/word/word-api-requirement-sets)
+When Word reports an unconfirmed write, read back the affected range before trying again. For section and table edits, check the returned revision and use it for the next operation. Test on a disposable document before editing shared work. [Word API requirement sets](https://learn.microsoft.com/en-us/javascript/api/requirement-sets/word/word-api-requirement-sets)
+
+## Regression checks
+
+Open `tests/structure.html` in a current browser. It exercises Word XML parsing and generation, merged cells, formatting, hyperlinks, section boundaries and stale revisions with a simulated Office host.
 
 ## Data and access
 

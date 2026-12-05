@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { documentTools, maxStagedImageBytes, validateDocumentArguments, validImageBytes } from './document-tools.mjs';
 
 const root = import.meta.dirname;
+const version = '1.5.0';
 const port = 38473;
 const host = 'localhost:' + port;
 const origin = 'https://' + host;
@@ -121,7 +122,7 @@ function runServer() {
   function expire() {
     const now = Date.now();
     if (offer?.expires <= now) offer = undefined;
-    if (paired && (paired.expires <= now || paired.lastSeen + 20000 <= now)) revoke();
+    if (paired && (paired.expires <= now || Math.max(paired.lastSeen + 20000, pending?.expiresAt ?? 0) <= now)) revoke();
   }
 
   function runTool(name, args) {
@@ -216,6 +217,7 @@ function runServer() {
     ['/taskpane.html', ['text/html; charset=utf-8', readFileSync(join(root, 'taskpane.html'))]],
     ['/taskpane.js', ['text/javascript; charset=utf-8', readFileSync(join(root, 'taskpane.js'))]],
     ['/document-operations.js', ['text/javascript; charset=utf-8', readFileSync(join(root, 'document-operations.js'))]],
+    ['/word-structure.js', ['text/javascript; charset=utf-8', readFileSync(join(root, 'word-structure.js'))]],
     ['/taskpane.css', ['text/css; charset=utf-8', readFileSync(join(root, 'taskpane.css'))]],
   ]);
   const web = https.createServer({
@@ -246,6 +248,10 @@ function runServer() {
     }
     const body = await readJson(request);
     expire();
+    if (request.url === '/settings') {
+      const executable = isAbsolute(process.argv0) ? process.argv0 : process.execPath;
+      return send(response, 200, { executable, script: join(root, 'bridge.mjs'), version });
+    }
     if (request.url === '/pair') {
       if (paired || !matches(body.code, offer?.code)) throw new BridgeError('The code is expired, used, or invalid.', 403);
       const { title, name, documentId, host: documentHost, mode } = body;
@@ -303,11 +309,18 @@ function runServer() {
     if (request.url !== '/result' || !pending?.delivered || !matches(body.id, pending.id)) {
       throw new BridgeError('No matching Word request.', 404);
     }
-    if (body.error === true || body.documentId !== identity.documentId || body.mode !== identity.mode) {
+    if (body.documentId !== identity.documentId || body.mode !== identity.mode) {
       pending.finish({ error: pending.writeStarted
         ? 'Word did not confirm the write. Check the document before trying again.'
         : 'Word could not verify the paired document or perform the operation.' });
       revoke();
+      return send(response, 200, {});
+    }
+    if (body.error === true) {
+      const detail = typeof body.message === 'string' && body.message.length <= 256 ? body.message : '';
+      pending.finish({ error: pending.writeStarted
+        ? 'Word did not confirm the write. Read the affected range before retrying.'
+        : detail || 'Word could not perform the operation.' });
       return send(response, 200, {});
     }
     const result = { ...identity };
@@ -347,14 +360,29 @@ function runServer() {
     return send(response, 200, {});
   }));
 
-  try {
-    if (!lstatSync(socketPath).isSocket()) throw new Error('Unexpected IPC path type.');
-    unlinkSync(socketPath);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  web.listen(port, '127.0.0.1', () => {
-    ipc.listen(socketPath, () => chmodSync(socketPath, 0o600));
+  web.once('error', (error) => {
+    console.error(error.code === 'EADDRINUSE' ? 'The Word bridge port is already in use.' : error.message);
+    process.exitCode = 1;
+  });
+  web.listen(port, '127.0.0.1', async () => {
+    try {
+      try {
+        if (!lstatSync(socketPath).isSocket()) throw new Error('Unexpected IPC path type.');
+        const status = await control({ action: 'status' }).catch((error) => {
+          if (error.code !== 'ECONNREFUSED' && error.code !== 'ENOENT') throw error;
+        });
+        if (status) throw new Error('The IPC socket already has a running Word bridge.');
+        unlinkSync(socketPath);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      ipc.once('error', (error) => { console.error(error.message); process.exitCode = 1; web.close(); });
+      ipc.listen(socketPath, () => chmodSync(socketPath, 0o600));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+      web.close();
+    }
   });
 }
 
@@ -397,7 +425,7 @@ async function runMcp() {
         result = {
           protocolVersion: supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0],
           capabilities: { tools: {} },
-          serverInfo: { name: 'local-word-web', version: '1.4.0' },
+          serverInfo: { name: 'local-word-web', version },
         };
         break;
       case 'ping':

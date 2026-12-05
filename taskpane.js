@@ -6,12 +6,27 @@ const titleInput = document.getElementById('title');
 const codeInput = document.getElementById('code');
 const pairButton = document.getElementById('pair-button');
 const disconnect = document.getElementById('disconnect');
+const copyCommand = document.getElementById('copy-command');
+const copyStatus = document.getElementById('copy-status');
+const terminalCommand = document.getElementById('terminal-command');
 const maxCharacters = 8192;
 const writePane = new URLSearchParams(window.location.search).get('write') === '1';
 let token;
 let pinnedIdentity;
 let writeEnabled = false;
 let isWordForMac = false;
+let settings;
+
+function quoteShell(value) {
+  return /[!\r\n]/.test(value) ? "'" + value.replaceAll("'", "'\\''") + "'"
+    : '"' + value.replace(/[\\"$`]/g, '\\$&') + '"';
+}
+
+function documentName(location) {
+  const filename = location.startsWith('/') ? location.split('/').at(-1)
+    : decodeURIComponent(new URL(location).pathname.split('/').at(-1));
+  return /\.docx$/i.test(filename) ? filename.slice(0, -5) : '';
+}
 
 function officeCall(invoke) {
   return new Promise((resolve, reject) => {
@@ -39,8 +54,7 @@ async function identity() {
   }
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fileUrl));
   const documentId = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, '0')).join('');
-  const filename = decodeURIComponent(url.pathname.split('/').at(-1));
-  const name = /\.docx$/i.test(filename) ? filename.slice(0, -5) : '';
+  const name = documentName(fileUrl);
   const mode = doc.mode === Office.DocumentMode.ReadOnly
     ? 'readOnly' : doc.mode === Office.DocumentMode.ReadWrite ? 'readWrite' : 'unknown';
   return { documentId, name, host: localFile ? 'local-file' : url.hostname, mode };
@@ -115,6 +129,7 @@ async function poll(sessionToken) {
       const { job } = await post('/poll', {}, sessionToken);
       if (!job || token !== sessionToken) continue;
       let result;
+      let problem;
       try {
         const current = await identity();
         if (current.documentId !== pinnedIdentity.documentId || current.mode !== pinnedIdentity.mode) {
@@ -125,7 +140,10 @@ async function poll(sessionToken) {
           const selection = await officeCall((done) =>
             Office.context.document.getSelectedDataAsync(Office.CoercionType.Text, done));
           const characters = Array.from(selection);
-          if (characters.length > maxCharacters) throw new Error('Select up to 8,192 characters.');
+          if (characters.length > maxCharacters) {
+            problem = 'Select up to 8,192 characters and try again.';
+            throw new Error(problem);
+          }
           result.characterCount = characters.length;
           if (job.includeText) result.text = selection;
           const afterRead = await identity();
@@ -147,8 +165,14 @@ async function poll(sessionToken) {
             throw new Error('Document identity or mode changed. Pair again.');
           }
         }
+        if (new TextEncoder().encode(JSON.stringify(result)).length > 245760) {
+          problem = 'Result is too large. Request fewer rows, columns or characters.';
+          throw new Error(problem);
+        }
       } catch {
-        if (token === sessionToken) await post('/result', { id: job.id, error: true }, sessionToken);
+        const checked = await identity().catch(() => null);
+        if (token === sessionToken) await post('/result', { id: job.id, error: true, message: problem,
+          documentId: checked?.documentId, mode: checked?.mode }, sessionToken);
         continue;
       }
       if (token === sessionToken) await post('/result', { id: job.id, ...result }, sessionToken);
@@ -169,13 +193,48 @@ if (typeof Office === 'undefined') {
     }
     statusText.textContent = 'Enter the title shown in Word and the one-time code from Terminal.';
     try {
+      settings = await post('/settings', {});
+      document.getElementById('version').textContent = 'v' + settings.version;
+    } catch { /* Pairing is still available with a manually typed command. */ }
+    try {
       titleInput.value = (await identity()).name;
     } catch {
       statusText.textContent = 'Word has not returned a usable document location. Reopen the saved document.';
     }
     pairButton.disabled = false;
+    copyCommand.disabled = !settings;
   });
 }
+
+copyCommand.addEventListener('click', async () => {
+  if (!settings) return;
+  let title = titleInput.value.trim();
+  try {
+    const url = Office.context.document.url;
+    if (url) title = documentName(url) || title;
+  } catch { /* Keep the title populated by Word at startup. */ }
+  copyStatus.hidden = false;
+  if (!title) {
+    copyStatus.textContent = 'Enter the saved document title first.';
+    return;
+  }
+  titleInput.value = title;
+  const node = /^[\w./-]+$/.test(settings.executable) ? settings.executable : quoteShell(settings.executable);
+  const command = [node, quoteShell(settings.script), 'pair', quoteShell(title), ...(writePane ? ['--allow-write'] : [])].join(' ');
+  terminalCommand.value = command;
+  try {
+    await navigator.clipboard.writeText(command);
+    terminalCommand.hidden = true;
+    copyStatus.textContent = 'Copied. Paste the command into Terminal and press Return.';
+  } catch {
+    terminalCommand.hidden = false;
+    terminalCommand.focus();
+    terminalCommand.select();
+    const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+    copyStatus.textContent = copied ? 'Copied. Paste the command into Terminal and press Return.'
+      : 'The command is selected. Press Command-C to copy it.';
+  }
+});
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();

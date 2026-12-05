@@ -26,14 +26,23 @@ const font = record({
 });
 const cellText = text(2048);
 const tableValues = array(array(cellText, 63), 100);
+const revision = text(64, 64);
+const tableTarget = { table_index: index, expected_revision: revision };
 const cellUpdate = record({
   row: index, column: index, text: cellText, expected_text: text(8192),
   font, shading: color, alignment,
 }, ['row', 'column']);
 const tableFormat = record({
-  style: text(100, 1), header_rows: index, banded_rows: bool,
+  style: text(100, 1), title: text(256, 1), header_rows: index, banded_rows: bool, total_row: bool,
+  column_widths: array(number(4, 1000), 63),
   alignment: choice('Left', 'Centered', 'Right'),
 });
+const headingTarget = { heading: text(256, 1), end_heading: text(256, 1) };
+const link = record({ text: text(256, 1), href: text(2048, 1) }, ['text', 'href']);
+const sectionBlock = record({
+  type: choice('heading', 'paragraph', 'table'), text: text(8192), level: integer(2, 9), links: array(link, 12),
+  headers: array(cellText, 63), values: tableValues, format: tableFormat, caption: text(256, 1), sequence_label: text(40, 1),
+}, ['type']);
 
 function tool(name, description, properties, required, readOnly = false) {
   return {
@@ -52,7 +61,7 @@ export const documentTools = [
   tool('word_read_document', 'Read indexed paragraphs and styles from the paired Word body, table cells, header or footer. Request only the needed page and set character_limit to cap text per paragraph. Use nextCharacterOffset to continue a paragraph.', {
     ...page, character_offset: integer(0, 1000000), character_limit: integer(1, 800),
   }, [], true),
-  tool('word_find_text', 'Find literal text in the paired Word body, header or footer. Returns the total match count and zero-based occurrences. Use context_characters: 0 when you only need the matches, or specify a smaller paragraph excerpt. Requires document-wide pairing.', {
+  tool('word_find_text', 'Find literal text. Returns zero-based occurrences and paragraph indices, by default with a short excerpt around the match. Set context_characters to 0 for addresses only.', {
     ...search, ...page, context_characters: integer(0, 800),
   }, ['find'], true),
   tool('word_replace_text', 'Replace literal text in the document body or chosen header/footer with plain text. If more than one match exists, specify a zero-based occurrence or all: true. An empty replacement deletes the matched text.', {
@@ -74,23 +83,34 @@ export const documentTools = [
     alignment,
   }, []),
   tool('word_list_tables', 'List native Word tables in the paired story, with zero-based indices, row/column counts, header row counts and style. Returns metadata only.', page, [], true),
-  tool('word_read_table', 'Read a window of a rectangular Word table. Table, row and column indices start at zero. Defaults to five rows, six columns and 160 characters per cell; truncated cells include a continuation offset.', {
+  tool('word_read_table', 'Read a window of a Word table, including grid merges, actual title, caption, position and a revision for editing. Indices start at zero. Request include_format for direct formatting.', {
     table_index: index, row_offset: index, column_offset: index,
     row_limit: integer(1, 10), column_limit: integer(1, 10),
-    character_offset: index, character_limit: integer(1, 256),
+    character_offset: index, character_limit: integer(1, 256), include_format: bool,
   }, ['table_index'], true),
-  tool('word_insert_table', 'Create a native Word table from a rectangular array of plain-text rows. Insert at the start/end of the story or before/after a paragraph outside a table. Optionally mark repeating header rows.', {
+  tool('word_insert_table', 'Insert an editable Word table. Supply rows and optional separate headers, style ID or template_table_index, and an optional numbered caption. Anchor after a verified paragraph to target a section.', {
     where: choice('start', 'end', 'before', 'after'), paragraph_index: index, expected_paragraph_text: text(8192),
-    values: tableValues, header_rows: index,
+    values: tableValues, headers: array(cellText, 63), header_rows: index, format: tableFormat,
+    template_table_index: index, caption: text(256, 1), sequence_label: text(40, 1),
   }, ['where', 'values']),
-  tool('word_update_table', 'Update cells and/or style in one rectangular table. Each cell is addressed by zero-based row and column. The text option replaces the entire cell content; omit it to apply formatting only. Optionally check expected_text before changing a cell.', {
-    table_index: index, cells: array(cellUpdate, 30), format: tableFormat,
-  }, ['table_index']),
-  tool('word_resize_table', 'Add rows or columns at either edge of a rectangular table, or delete a range by zero-based index. Supply the current row and column counts. Adds may include values as a rectangular array of rows. Deleting the entire table is unsupported.', {
-    table_index: index, expected_rows: integer(1, 1000000), expected_columns: integer(1, 63),
+  tool('word_update_table', 'Update selected cells or layout while preserving the other cells. Supply the revision from word_read_table and use the anchor of a merged cell. expected_text checks the old value.', {
+    ...tableTarget, cells: array(cellUpdate, 30), format: tableFormat,
+  }, ['table_index', 'expected_revision']),
+  tool('word_resize_table', 'Add rows or columns at either edge, or delete a zero-based range. Supply the revision and dimensions from word_read_table. Deletions must preserve or remove entire merged cells.', {
+    ...tableTarget, expected_rows: integer(1, 1000000), expected_columns: integer(1, 63),
     action: choice('add_rows', 'add_columns', 'delete_rows', 'delete_columns'),
     count: integer(1, 100), where: choice('start', 'end'), index, values: tableValues,
-  }, ['table_index', 'expected_rows', 'expected_columns', 'action', 'count']),
+  }, ['table_index', 'expected_revision', 'expected_rows', 'expected_columns', 'action', 'count']),
+  tool('word_read_section', 'Find one real Word heading by title or leading label such as LD2, ignoring TOC entries. Returns its interior bounds, fingerprint, tables and links. Optionally require the next peer heading (e.g. LD3).', headingTarget, ['heading'], true),
+  tool('word_replace_section', 'Replace the verified interior of a section in one Word operation. Preserve the opening and next headings. Supply the revision from word_read_section and ordered heading, paragraph and table blocks. Paragraphs may include HTTP(S) links.', {
+    ...headingTarget, expected_revision: revision, blocks: array(sectionBlock, 80),
+  }, ['heading', 'expected_revision', 'blocks']),
+  tool('word_add_table_caption', 'Insert an automatically numbered caption above a table. Supply its current revision. The default sequence is Lentelė.', {
+    ...tableTarget, title: text(256, 1), sequence_label: text(40, 1),
+  }, ['table_index', 'expected_revision', 'title']),
+  tool('word_insert_link', 'Append a clickable HTTP(S) link to a paragraph whose current text is verified. Accepts www.example.org and converts it to HTTPS.', {
+    paragraph_index: index, expected_paragraph_text: text(8192), ...link.properties,
+  }, ['paragraph_index', 'expected_paragraph_text', 'text', 'href']),
   tool('word_list_images', 'List image identifiers, dimensions in points, and alternative text in the paired document body or chosen header/footer. Use kind: floating to list floating Word desktop pictures.', {
     ...page, kind: choice('inline', 'floating'),
   }, [], true),
@@ -117,8 +137,8 @@ export const documentTools = [
   tool('word_add_figure_reference', 'Append a live Word cross-reference to a caption bookmark at the end of the given zero-based paragraph. Use the bookmark returned by word_add_figure_caption.', {
     bookmark: text(40, 1), paragraph_index: integer(0, 1000000),
   }, ['bookmark', 'paragraph_index']),
-  tool('word_update_reference_tables', 'Refresh existing automatic Word tables of contents and/or caption lists, including new headings or captions and page numbers. Optionally filter caption lists by their sequence label, such as pav. Word desktop is required.', {
-    kind: choice('contents', 'figures', 'both'), sequence_label: text(40, 1),
+  tool('word_update_reference_tables', 'Refresh existing automatic contents and caption lists on Word desktop. Use tables for table lists, figures for figure lists, or both for contents and caption lists. sequence_label narrows the captions.', {
+    kind: choice('contents', 'figures', 'tables', 'both'), sequence_label: text(40, 1),
   }, []),
 ];
 
@@ -187,7 +207,37 @@ export function validateDocumentArguments(tool, args) {
     if (args.expected_paragraph_text !== undefined && args.paragraph_index === undefined) {
       return 'Provide a paragraph index to check expected_paragraph_text.';
     }
-    if (args.header_rows > args.values.length) return 'Header rows cannot exceed the number of rows.';
+    if (args.paragraph_index !== undefined && args.expected_paragraph_text === undefined) return 'Verify the anchor with expected_paragraph_text.';
+    if (args.headers && args.headers.length !== args.values[0].length) return 'Headers must match the table width.';
+    if ((args.format?.header_rows ?? args.header_rows) > args.values.length + Number(!!args.headers)) {
+      return 'Header rows cannot exceed the number of rows.';
+    }
+  }
+  if (args.expected_revision !== undefined && !/^[0-9a-f]{64}$/.test(args.expected_revision)) {
+    return 'Use the revision returned by the corresponding read tool.';
+  }
+  if (tool.name === 'word_replace_section') {
+    let cells = 0;
+    for (const block of args.blocks) {
+      if (block.type === 'table') {
+        if (!block.values || block.text !== undefined || block.links || block.level) return 'Table blocks require only table fields.';
+        const width = block.values[0].length;
+        if ((block.headers && block.headers.length !== width) || block.values.some((row) => row.length !== width)) {
+          return 'Table data and headers in each section block must have the same width.';
+        }
+        if (block.format?.header_rows > block.values.length + Number(!!block.headers)) return 'Invalid header count in section table.';
+        if (block.sequence_label && !/^\p{L}[\p{L}\p{N}_. -]*$/u.test(block.sequence_label)) return 'Invalid section caption sequence.';
+        cells += (block.values.length + Number(!!block.headers)) * width;
+      } else {
+        if (block.values || block.headers || block.caption || block.format || block.sequence_label) return 'Table fields require a table block.';
+        if (block.type === 'heading' && (!block.text?.trim() || block.links)) return 'A heading needs nonempty plain text.';
+        if (block.type === 'paragraph' && (block.level || (block.text === undefined && !block.links))) return 'Supply paragraph text or links.';
+      }
+    }
+    if (cells > 1000) return 'Supply at most 1,000 table cells per section replacement.';
+  }
+  if (['word_read_section', 'word_replace_section'].includes(tool.name) && args.story && args.story !== 'body') {
+    return 'Sections are resolved in the main document body.';
   }
   if (tool.name === 'word_update_table') {
     if (!args.cells && !Object.keys(args.format ?? {}).length) return 'Specify cell updates or table formatting.';

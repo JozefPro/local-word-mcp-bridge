@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Word Bridge structure regression tests</title>
+<pre id="result">Running</pre>
+<script src="../word-structure.js"></script>
+<script src="../document-operations.js"></script>
+<script>
+'use strict';
+
+const check = (condition, name) => { if (!condition) throw new Error(name); };
+const same = (actual, expected, name) => check(JSON.stringify(actual) === JSON.stringify(expected),
+  name + ': ' + JSON.stringify(actual));
+const rejects = (fn, pattern) => {
+  try { fn(); } catch (error) { check(pattern.test(error.message), error.message); return; }
+  throw new Error('Expected ' + pattern);
+};
+const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+
+(async () => {
+  const values = [['Heading', 'Amount'], ['Nails', '35']];
+  const xml = wordStructure.packageFragment((doc, body, hyperlink) => {
+    body.append(wordStructure.caption(doc, 'Expenses', 'Lentelė'));
+    body.append(wordStructure.buildTable(doc, values,
+      { title: 'Expenses', header_rows: 1, total_row: true, column_widths: [120, 80] }));
+    body.append(wordStructure.make(doc, 'p', {}, [hyperlink('[www.kku.lt]', 'www.kku.lt')]));
+  });
+  const result = wordStructure.fragmentSummary(xml);
+  same(result.tables[0].values, values, 'Native table values');
+  same(result.links[0], { text: '[www.kku.lt]', href: 'https://www.kku.lt/' }, 'Clickable link');
+  same(result.tables[0].caption, 'Lentelė 0. Expenses', 'Caption field result before Office updates it');
+  rejects(() => wordStructure.httpUrl('javascript:alert(1)'), /HTTP/);
+
+  const merged = wordStructure.tableNode('<w:document xmlns:w="' + ns + '"><w:body>' +
+    '<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="1000"/><w:gridCol w:w="800"/></w:tblGrid>' +
+    '<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>' +
+    '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Merged</w:t></w:r></w:p></w:tc>' +
+    '<w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>' +
+    '<w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>' +
+    '</w:tbl></w:body></w:document>');
+  const layout = wordStructure.tableLayout(merged.table);
+  check(layout.complete, 'Merged grid is structurally complete');
+  same(layout.merges.map((cell) => [cell.row, cell.column, cell.rows, cell.span]), [[0, 0, 2, 2]], 'Merged dimensions');
+  const untouched = JSON.stringify(wordStructure.canonical(layout.contents[1][0].cell));
+  wordStructure.writeText(layout.contents[0][0].cell, 'Pakeista & <patikrinta>');
+  same(wordStructure.getText(layout.contents[0][0].cell), 'Pakeista & <patikrinta>', 'Escaped text');
+  check(wordStructure.cellFormat(layout.contents[0][0].cell).runs[0].b, 'Old font remains');
+  wordStructure.formatCell(layout.contents[0][0].cell, { shading: '#DDEEFF', alignment: 'Right' });
+  check(wordStructure.cellFormat(layout.contents[0][0].cell).cell.shd.fill === 'DDEEFF', 'Shading');
+  check(JSON.stringify(wordStructure.canonical(layout.contents[1][0].cell)) === untouched, 'Untouched cell XML');
+  rejects(() => wordStructure.resize(merged.table, layout, { action: 'delete_columns', index: 1, count: 1 }), /merged/);
+  rejects(() => wordStructure.resize(merged.table, layout, { action: 'delete_rows', index: 1, count: 1 }), /merged/);
+  wordStructure.resize(merged.table, layout, { action: 'delete_rows', index: 2, count: 1 });
+  wordStructure.resize(merged.table, wordStructure.tableLayout(merged.table),
+    { action: 'add_columns', where: 'end', count: 1, values: [['Status'], ['Done']] });
+  const current = wordStructure.tableLayout(merged.table);
+  same([current.rows.length, current.columns, current.merges.length], [2, 4, 1], 'Safe resize retains merges');
+  wordStructure.applyFormat(merged.table, current, { column_widths: [60, 50, 40, 30], header_rows: 1 });
+  same(current.grid.map((column) => wordStructure.number(column, 'w')), [1200, 1000, 800, 600], 'Width in twips');
+
+  const empty = wordStructure.packageFragment((doc, body) => body.append(wordStructure.make(doc, 'p')));
+  let interior = empty;
+  const paragraph = (index, text, styleBuiltIn, outlineLevel) => ({ index, text, styleBuiltIn, outlineLevel,
+    parentTableOrNullObject: { isNullObject: true },
+    getRange(position) { return { expandTo(end) {
+      check(position === 'After' && index === 1 && end.position === 'Start' && end.index === 3, 'Section boundaries stay outside headings');
+      return { getOoxml: () => ({ value: interior }), insertOoxml(value, where) {
+        check(where === 'Replace', 'Single range replacement');
+        interior = value;
+        return {};
+      } };
+    }, index, position }; },
+  });
+  const body = { paragraphs: { items: [paragraph(0, 'LD2. TOC title', 'TOC1', 1),
+    paragraph(1, 'Real title (LD2)', 'Heading1', 1), paragraph(2, 'LD2. Normal text', 'Normal', 10),
+    paragraph(3, 'Next title (LD3)', 'Heading1', 1)], load() {} } };
+  window.Word = { run: (cb) => cb({ document: { body }, async sync() {} }) };
+  window.Office = { context: { requirements: { isSetSupported: () => true } } };
+  const locator = { heading: 'LD2', end_heading: 'LD3' };
+  const read = await wordDocumentOperations.run('word_read_section', locator);
+  same([read.headingIndex, read.nextHeadingIndex], [1, 3], 'TOC entries are excluded');
+  let authorized = 0;
+  const authorize = async () => { authorized++; };
+  const blocks = [{ type: 'heading', text: 'Subheading', level: 2 },
+    { type: 'table', headers: values[0], values: [values[1]], format: { title: 'Expenses' } },
+    { type: 'paragraph', text: 'Source', links: [{ text: '[www.kku.lt]', href: 'www.kku.lt' }] }];
+  const set = { ...locator, blocks, expected_revision: read.revision };
+  const written = await wordDocumentOperations.run('word_replace_section', set, authorize);
+  same([written.headingIndex, written.nextHeadingIndex, written.tableCount, written.linkCount], [1, 3, 1, 1], 'Live read-back contract');
+  const stale = await wordDocumentOperations.run('word_replace_section', set, authorize);
+  check(/target changed/i.test(stale.operationError), 'Stale revision rejected');
+  same(authorized, 1, 'Stale revision was not authorized');
+
+  document.getElementById('result').textContent = 'PASS: Word XML structure, merges, width, hyperlinks, section boundaries and stale-write checks';
+  document.title = 'PASS';
+})().catch((error) => {
+  document.getElementById('result').textContent = error.stack;
+  document.title = 'FAIL';
+});
+</script>
